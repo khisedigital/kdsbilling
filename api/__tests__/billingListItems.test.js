@@ -30,5 +30,9 @@ describe('listBills item details', () => {
     ]));
     expect(items.include.some((include) => include.as === 'variant')).toBe(true);
     expect(items.include.some((include) => include.as === 'taxes')).toBe(true);
+    expect(items.attributes).not.toContain('product_name_mr');
+    const variant = items.include.find((include) => include.as === 'variant');
+    const product = variant.include.find((include) => include.as === 'product');
+    expect(product.attributes).toContain('name_mr');
   });
 });

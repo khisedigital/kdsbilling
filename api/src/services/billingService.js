@@ -446,7 +446,6 @@ async function listBills(db, branchId, query) {
         attributes: [
           'id',
           'product_name',
-          'product_name_mr',
           'sku',
           'variant_id',
           'quantity',
