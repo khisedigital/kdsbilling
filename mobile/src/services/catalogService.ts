@@ -1310,129 +1310,129 @@ export async function updateProduct(
     }
   }
 
-    const existing = (await sqliteGetProduct(id)) as Product | null;
-    if (!existing) throw new Error('Product not found in local database');
-    const variantsPayload = payload.variants;
-    let queuedVariants: UpdateProductPayload['variants'];
-    let nextVariants = existing?.variants || [];
-    if (variantsPayload?.length) {
-      const patchedVariants = variantsPayload.map((vp) => {
-        const existingV = vp.id
-          ? (existing.variants || []).find((v) => v.id === vp.id)
-          : undefined;
-        if (vp.id && !existingV) throw new Error(`Local variant not found: ${vp.id}`);
-        if (!vp.id && (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function')) {
-          throw new Error('Secure variant IDs are unavailable');
-        }
-        const selling = Number(vp.sellingPrice ?? existingV?.selling_price) || 0;
-        const cost = Number(vp.costPrice ?? existingV?.cost_price) || 0;
-        const mrp = vp.mrp !== undefined ? vp.mrp : existingV?.mrp;
-        const stockIn = vp.stockQty;
-        const stock = (stockIn !== undefined && stockIn !== null)
-          ? Number(stockIn)
-          : Number(existingV?.stockQty) || 0;
-        const barcode = vp.barcode !== undefined ? vp.barcode : existingV?.barcode;
-        const barcodes = vp.barcodes !== undefined
-          ? vp.barcodes.map((code, index) => ({ barcode: code, is_primary: index === 0 }))
-          : existingV?.barcodes;
-        return {
-          ...(existingV || {}),
-          ...vp,
-          id: vp.id || crypto.randomUUID(),
-          sku: vp.sku || existingV?.sku || '',
-          barcode: barcode || undefined,
-          barcodes: barcodes || (barcode ? [{ barcode, is_primary: true }] : []),
-          sellingPrice: selling,
-          selling_price: selling,
-          costPrice: cost,
-          cost_price: cost,
-          mrp,
-          stockQty: stock,
-          stock_qty: stock,
-        };
-      });
-      queuedVariants = variantsPayload.map((variant, idx) => {
-        const { stockQty, ...fields } = variant;
-        return { ...fields, id: patchedVariants[idx].id };
-      });
-      if (payload.variantSyncMode === 'append') {
-        const patchedById = new Map(patchedVariants.map((variant) => [variant.id, variant]));
-        nextVariants = (existing.variants || []).map((variant) => patchedById.get(variant.id) || variant);
-        const existingIds = new Set((existing.variants || []).map((variant) => variant.id));
-        nextVariants.push(...patchedVariants.filter((variant) => !existingIds.has(variant.id)));
-      } else {
-        nextVariants = patchedVariants;
-      }
-    }
-
-    const totalStock = nextVariants.reduce((s, v) =>
-      s + (Number(v.stockQty ?? (v as ProductVariant & { stock_qty?: number }).stock_qty) || 0), 0);
-    const nextUomId = payload.uomId !== undefined ? payload.uomId : (existing?.uom_id || '');
-    let nextUom = existing?.uom;
-    if (payload.uomId !== undefined && payload.uomId) {
-      const unit = await resolveUnitById(payload.uomId);
-      if (unit) {
-        nextUom = {
-          id: unit.id,
-          code: unit.code,
-          name: unit.name,
-          type: unit.type,
-        };
-      } else if (existing?.uom && existing.uom_id === payload.uomId) {
-        nextUom = existing.uom;
-      } else {
-        nextUom = existing?.uom ? { ...existing.uom, id: payload.uomId } : undefined;
-      }
-    }
-    const nextTaxGroupId = payload.taxGroupId !== undefined
-      ? payload.taxGroupId
-      : existing?.tax_group_id;
-    let nextTaxGroup = existing?.taxGroup;
-    if (payload.taxGroupId !== undefined) {
-      nextTaxGroup = payload.taxGroupId
-        ? await resolveTaxGroupById(payload.taxGroupId) || undefined
+  const existing = (await sqliteGetProduct(id)) as Product | null;
+  if (!existing) throw new Error('Product not found in local database');
+  const variantsPayload = payload.variants;
+  let queuedVariants: UpdateProductPayload['variants'];
+  let nextVariants = existing?.variants || [];
+  if (variantsPayload?.length) {
+    const patchedVariants = variantsPayload.map((vp) => {
+      const existingV = vp.id
+        ? (existing.variants || []).find((v) => v.id === vp.id)
         : undefined;
-    }
-    const merged = {
-      ...(existing || { id, status: 'active' }),
-      ...payload,
-      id,
-      name: payload.name !== undefined ? payload.name.trim() : (existing?.name || ''),
-      name_mr: payload.nameMr !== undefined ? (payload.nameMr?.trim() || null) : (existing?.name_mr || null),
-      nameMr: payload.nameMr !== undefined ? (payload.nameMr?.trim() || null) : (existing?.name_mr || null),
-      category_id: payload.categoryId !== undefined ? payload.categoryId : existing?.category_id,
-      brand_id: payload.brandId !== undefined ? payload.brandId : existing?.brand_id,
-      uom_id: nextUomId,
-      uom: nextUom,
-      tax_group_id: nextTaxGroupId,
-      taxGroupId: nextTaxGroupId,
-      tax_code: payload.taxCode !== undefined ? payload.taxCode : existing?.tax_code,
-      taxGroup: nextTaxGroup,
-      is_weight_based: payload.isWeightBased !== undefined ? payload.isWeightBased : (existing?.is_weight_based || false),
-      allow_decimal_qty: payload.allowDecimalQty !== undefined ? payload.allowDecimalQty : (existing?.allow_decimal_qty || false),
-      has_variants: nextVariants.length > 1,
-      status: payload.status ?? existing?.status ?? 'active',
-      stockQty: totalStock,
-      stock_qty: totalStock,
-      variants: nextVariants,
-      sync_status: 'pending',
-    } as unknown as Product;
-
-    await localUpsertProductsAndQueue([merged], {
-      entityType: 'product',
-      entityId: id,
-      op: 'update',
-      payload: {
-        id,
-        ...payload,
-        ...(queuedVariants ? { variants: queuedVariants } : {}),
-        syncEditProtocol: 2,
-        syncPreviousProduct: existing,
-        syncUpdatedProduct: merged,
-      },
+      if (vp.id && !existingV) throw new Error(`Local variant not found: ${vp.id}`);
+      if (!vp.id && (typeof crypto === 'undefined' || typeof crypto.randomUUID !== 'function')) {
+        throw new Error('Secure variant IDs are unavailable');
+      }
+      const selling = Number(vp.sellingPrice ?? existingV?.selling_price) || 0;
+      const cost = Number(vp.costPrice ?? existingV?.cost_price) || 0;
+      const mrp = vp.mrp !== undefined ? vp.mrp : existingV?.mrp;
+      const stockIn = vp.stockQty;
+      const stock = (stockIn !== undefined && stockIn !== null)
+        ? Number(stockIn)
+        : Number(existingV?.stockQty) || 0;
+      const barcode = vp.barcode !== undefined ? vp.barcode : existingV?.barcode;
+      const barcodes = vp.barcodes !== undefined
+        ? vp.barcodes.map((code, index) => ({ barcode: code, is_primary: index === 0 }))
+        : existingV?.barcodes;
+      return {
+        ...(existingV || {}),
+        ...vp,
+        id: vp.id || crypto.randomUUID(),
+        sku: vp.sku || existingV?.sku || '',
+        barcode: barcode || undefined,
+        barcodes: barcodes || (barcode ? [{ barcode, is_primary: true }] : []),
+        sellingPrice: selling,
+        selling_price: selling,
+        costPrice: cost,
+        cost_price: cost,
+        mrp,
+        stockQty: stock,
+        stock_qty: stock,
+      };
     });
-    void upsertCachedProduct(merged);
-    return merged;
+    queuedVariants = variantsPayload.map((variant, idx) => {
+      const { stockQty, ...fields } = variant;
+      return { ...fields, id: patchedVariants[idx].id };
+    });
+    if (payload.variantSyncMode === 'append') {
+      const patchedById = new Map(patchedVariants.map((variant) => [variant.id, variant]));
+      nextVariants = (existing.variants || []).map((variant) => patchedById.get(variant.id) || variant);
+      const existingIds = new Set((existing.variants || []).map((variant) => variant.id));
+      nextVariants.push(...patchedVariants.filter((variant) => !existingIds.has(variant.id)));
+    } else {
+      nextVariants = patchedVariants;
+    }
+  }
+
+  const totalStock = nextVariants.reduce((s, v) =>
+    s + (Number(v.stockQty ?? (v as ProductVariant & { stock_qty?: number }).stock_qty) || 0), 0);
+  const nextUomId = payload.uomId !== undefined ? payload.uomId : (existing?.uom_id || '');
+  let nextUom = existing?.uom;
+  if (payload.uomId !== undefined && payload.uomId) {
+    const unit = await resolveUnitById(payload.uomId);
+    if (unit) {
+      nextUom = {
+        id: unit.id,
+        code: unit.code,
+        name: unit.name,
+        type: unit.type,
+      };
+    } else if (existing?.uom && existing.uom_id === payload.uomId) {
+      nextUom = existing.uom;
+    } else {
+      nextUom = existing?.uom ? { ...existing.uom, id: payload.uomId } : undefined;
+    }
+  }
+  const nextTaxGroupId = payload.taxGroupId !== undefined
+    ? payload.taxGroupId
+    : existing?.tax_group_id;
+  let nextTaxGroup = existing?.taxGroup;
+  if (payload.taxGroupId !== undefined) {
+    nextTaxGroup = payload.taxGroupId
+      ? await resolveTaxGroupById(payload.taxGroupId) || undefined
+      : undefined;
+  }
+  const merged = {
+    ...(existing || { id, status: 'active' }),
+    ...payload,
+    id,
+    name: payload.name !== undefined ? payload.name.trim() : (existing?.name || ''),
+    name_mr: payload.nameMr !== undefined ? (payload.nameMr?.trim() || null) : (existing?.name_mr || null),
+    nameMr: payload.nameMr !== undefined ? (payload.nameMr?.trim() || null) : (existing?.name_mr || null),
+    category_id: payload.categoryId !== undefined ? payload.categoryId : existing?.category_id,
+    brand_id: payload.brandId !== undefined ? payload.brandId : existing?.brand_id,
+    uom_id: nextUomId,
+    uom: nextUom,
+    tax_group_id: nextTaxGroupId,
+    taxGroupId: nextTaxGroupId,
+    tax_code: payload.taxCode !== undefined ? payload.taxCode : existing?.tax_code,
+    taxGroup: nextTaxGroup,
+    is_weight_based: payload.isWeightBased !== undefined ? payload.isWeightBased : (existing?.is_weight_based || false),
+    allow_decimal_qty: payload.allowDecimalQty !== undefined ? payload.allowDecimalQty : (existing?.allow_decimal_qty || false),
+    has_variants: nextVariants.length > 1,
+    status: payload.status ?? existing?.status ?? 'active',
+    stockQty: totalStock,
+    stock_qty: totalStock,
+    variants: nextVariants,
+    sync_status: 'pending',
+  } as unknown as Product;
+
+  await localUpsertProductsAndQueue([merged], {
+    entityType: 'product',
+    entityId: id,
+    op: 'update',
+    payload: {
+      id,
+      ...payload,
+      ...(queuedVariants ? { variants: queuedVariants } : {}),
+      syncEditProtocol: 2,
+      syncPreviousProduct: existing,
+      syncUpdatedProduct: merged,
+    },
+  });
+  void upsertCachedProduct(merged);
+  return merged;
 }
 
 export async function deleteProduct(id: string) {
