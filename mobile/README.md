@@ -105,6 +105,8 @@ which must allow the `app://kdspoz` origin (already included in `api/src/config/
 
 If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
 
+Android launcher icons can be regenerated with `python3 scripts/generate-android-launcher-icons.py assets/branding/kdspoz-logo.png android/app/src/main/res` (requires Pillow). Rebuild and reinstall the app to see launcher icon changes.
+
 # Learn More
 
 To learn more about React Native, take a look at the following resources:

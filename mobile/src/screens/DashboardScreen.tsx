@@ -267,18 +267,6 @@ export default function DashboardScreen({ navigation }: Props) {
             onPress={() => navigation.navigate('HeldBills')}
           />
           <QuickAction
-            icon="cash-minus"
-            label={t('Expenses')}
-            tint={colors.error}
-            onPress={() => navigation.navigate('Expenses')}
-          />
-          <QuickAction
-            icon="chart-box-outline"
-            label={t('Reports')}
-            tint={colors.primary}
-            onPress={() => navigation.navigate('Reports')}
-          />
-          <QuickAction
             icon="calculator-variant-outline"
             label={t('Close register')}
             tint={colors.success}

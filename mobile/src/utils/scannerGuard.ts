@@ -3,6 +3,7 @@
  * That Enter must not press Print, Complete, New bill, or any other focused button.
  * A second Enter (CR+LF) is swallowed too.
  */
+import { Platform } from 'react-native';
 
 const GAP_MS = 80;
 const TAIL_MS = 500;
@@ -70,9 +71,11 @@ export function installBarcodeScannerGuard(): () => void {
     if (isPressable(event.target) || Date.now() < blockUntil) swallow(event);
   };
 
+  if (Platform.OS !== 'web' && Platform.OS !== 'windows') return () => {};
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('keyup', onKeyUp, true);
   return () => {
+   
     window.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('keyup', onKeyUp, true);
   };

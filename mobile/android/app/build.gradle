@@ -45,8 +45,8 @@ android {
         applicationId "com.kdspoz.retail"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 8
-        versionName "1.2.2"
+        versionCode 9
+        versionName "1.2.3"
     }
     signingConfigs {
         debug {
