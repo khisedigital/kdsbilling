@@ -962,7 +962,7 @@ function detectBarcodeType(value) {
 
 function getProductBarcodeStatusLocal(db, productId) {
   if (!productId) return null;
-  const pRow = db.prepare(`SELECT json FROM products WHERE id = ?`).get(String(productId));
+  const pRow = db.prepare(`SELECT name_mr, json FROM products WHERE id = ?`).get(String(productId));
   if (!pRow?.json) return null;
 
   let product;
@@ -1129,6 +1129,7 @@ function getProductBarcodeStatusLocal(db, productId) {
   return {
     productId: String(product.id),
     productName: String(product.name || ''),
+    productNameMr: product.name_mr ?? product.nameMr ?? pRow.name_mr ?? null,
     hasVariants,
     uom,
     variants: resultVariants,

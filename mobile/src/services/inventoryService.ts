@@ -2,6 +2,12 @@ import api from './api';
 import { allBarcodesOf } from './catalogService';
 import { hasSqliteBridge } from '../offline/sqliteApi';
 
+function triggerAutoSync(): void {
+  void import('../offline/syncEngine')
+    .then((m) => m.scheduleAutoSync?.())
+    .catch(() => undefined);
+}
+
 export interface StockBalance {
   id: string;
   branch_id: string;
@@ -238,6 +244,7 @@ export async function postStockMovement(
         stockQty: movement.stockQty,
       }));
       await applyCatalogPricePatches(stockPatches);
+      triggerAutoSync();
       return { ok: true, stockPatches };
     }
   }
@@ -307,6 +314,7 @@ export async function createSupplier(
           op: 'create',
           payload: supplier,
         });
+        triggerAutoSync();
         return supplier;
       }
     } catch {
@@ -353,6 +361,7 @@ export async function updateSupplier(
         op: 'update',
         payload: supplier,
       });
+      triggerAutoSync();
       return supplier;
     }
   } catch {
@@ -379,6 +388,7 @@ export async function updateSupplier(
         op: 'update',
         payload: supplier,
       });
+      triggerAutoSync();
       return supplier;
     }
     throw err;
@@ -398,6 +408,7 @@ export async function deleteSupplier(id: string) {
         op: 'delete',
         payload: { id },
       });
+      triggerAutoSync();
       return { success: true, id };
     }
   } catch {
@@ -418,6 +429,7 @@ export async function deleteSupplier(id: string) {
         op: 'delete',
         payload: { id },
       });
+      triggerAutoSync();
       return { success: true, id };
     }
     throw err;
@@ -479,6 +491,7 @@ export async function createPurchaseBill(
           op: 'create',
           payload,
         });
+        triggerAutoSync();
         return row as unknown as PurchaseBill;
       }
     } catch {

@@ -125,6 +125,7 @@ export async function updateShopSettings(payload: ShopSettingsUpdate): Promise<S
         op: 'update',
         payload: settings,
       });
+      void import('../offline/syncEngine').then((m) => m.scheduleAutoSync?.()).catch(() => undefined);
       return settings;
     }
   } catch {

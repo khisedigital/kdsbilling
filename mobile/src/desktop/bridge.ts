@@ -73,6 +73,7 @@ export type DesktopBridge = {
     catalogUpdatedAt?: string | null;
     catalogProductCount?: number;
     pendingSales?: number;
+    pendingQueue?: number;
     localOnlyCount?: number;
     localOnlyRecords?: Array<{ type: string; id: string; label: string | null; error: string | null }>;
   }>;

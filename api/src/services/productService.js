@@ -1904,7 +1904,7 @@ async function getProductBarcodeStatus(db, productId) {
 
   const product = await Product.findOne({
     where: { id: productId, deleted_at: null },
-    attributes: ['id', 'name', 'has_variants'],
+    attributes: ['id', 'name', 'name_mr', 'has_variants'],
     include: [{ model: db.UnitOfMeasure, as: 'uom', attributes: ['code', 'name', 'type'], required: false }],
   });
   if (!product) throw new AppError('Product not found', 404, 'NOT_FOUND');
@@ -1960,6 +1960,7 @@ async function getProductBarcodeStatus(db, productId) {
   return {
     productId: product.id,
     productName: product.name,
+    productNameMr: product.name_mr || null,
     hasVariants,
     uom: product.uom
       ? { code: product.uom.code, name: product.uom.name, type: product.uom.type }

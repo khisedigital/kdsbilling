@@ -201,6 +201,7 @@ async function saveOfflineSale(input: CreateSaleInput, clientBillId: string, las
   } else {
     await applyLocalCreditWallet(input, clientBillId);
   }
+  void import('./syncEngine').then((m) => m.scheduleAutoSync?.()).catch(() => undefined);
   return bill;
 }
 

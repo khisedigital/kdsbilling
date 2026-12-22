@@ -42,7 +42,7 @@ import {
   type VariantBarcodeStatus,
   type VariantBarcodeStatusKind,
 } from '../../services/catalogService';
-import { getShopSettings, shopTextForBill } from '../../services/shopSettingsService';
+import { getShopSettings, shopTextForBill, type ShopSettings } from '../../services/shopSettingsService';
 import { subscribeCatalogChanges } from '../../services/catalogCache';
 import { shouldUseLocalCatalog } from '../../offline/localCatalog';
 import {
@@ -53,9 +53,10 @@ import {
   type LabelBatchSize,
   type LabelPrinterSettings,
 } from '../../store/printerStore';
-import { useLanguageStore, useT } from '../../i18n';
+import { useBillLanguage, useT } from '../../i18n';
 import { colors } from '../../theme/colors';
 import { dialogCard, radius, spacing } from '../../theme/layout';
+import { billProductName } from '../../utils/productName';
 import {
   formatQuantity,
   formatQuantityLabel,
@@ -328,6 +329,7 @@ function LabelPreview({
 
 export default function BarcodeLabelScreen() {
   const t = useT();
+  const billLanguage = useBillLanguage();
   const useSdk = isNativeLabelPrinterAvailable();
   const useDesktop = isDesktopLabelPrintAvailable();
   const canPrint = isGapLabelPrintAvailable();
@@ -337,7 +339,11 @@ export default function BarcodeLabelScreen() {
     ? Math.min(320, Math.max(220, Math.floor(winW * 0.28) - 48))
     : Math.min(winW - spacing.lg * 2, 340);
 
-  const [shopName, setShopName] = useState('My Shop');
+  const [shopSettings, setShopSettings] = useState<ShopSettings | null>(null);
+  const shopName = useMemo(
+    () => (shopSettings ? shopTextForBill(shopSettings, billLanguage).shopName : '') || 'My Shop',
+    [shopSettings, billLanguage],
+  );
   const [labelHeightMm, setLabelHeightMm] = useState<LabelHeightMm>(28);
   const [labelBatchSize, setLabelBatchSize] = useState<LabelBatchSize>(0);
   const previewH = previewW * (labelHeightMm / LABEL_WIDTH_MM);
@@ -519,8 +525,13 @@ export default function BarcodeLabelScreen() {
       setLoadingProduct(true);
       setStatus(null);
       try {
-        const data = await fetchProductBarcodeStatus(productId);
+        const fetched = await fetchProductBarcodeStatus(productId);
         if (request !== barcodeStatusRequest.current) return;
+        const lastSelected = lastSelectedProductRef.current;
+        const data: ProductBarcodeStatus =
+          fetched.productNameMr === undefined && lastSelected?.productId === fetched.productId
+            ? { ...fetched, productNameMr: lastSelected.productNameMr ?? null }
+            : fetched;
         const preserveRows = preserveSelection ? rowsRef.current : undefined;
         applyBarcodeStatus(data, {
           preferSelectAvailable: false,
@@ -537,6 +548,7 @@ export default function BarcodeLabelScreen() {
           const fallbackData: ProductBarcodeStatus = {
             productId: lastSelected.productId,
             productName: lastSelected.productName,
+            productNameMr: lastSelected.productNameMr ?? null,
             hasVariants: false,
             uom: lastSelected.uom || searchUomRef.current || null,
             variants: [
@@ -619,8 +631,7 @@ export default function BarcodeLabelScreen() {
   useEffect(() => {
     getShopSettings()
       .then((shop) => {
-        const name = shopTextForBill(shop, useLanguageStore.getState().bill).shopName;
-        if (name) setShopName(name);
+        setShopSettings(shop);
       })
       .catch(() => {});
 
@@ -679,15 +690,24 @@ export default function BarcodeLabelScreen() {
     return itemQtyLabel(previewRow, productMeta?.uom);
   }, [productMeta, previewRow]);
 
+  const labelBaseProductName = useMemo(() => {
+    if (!productMeta) return '';
+    return billProductName(
+      productMeta.productName,
+      productMeta.productNameMr ?? lastSelectedProductRef.current?.productNameMr,
+      billLanguage,
+    );
+  }, [productMeta, billLanguage]);
+
   const previewName = useMemo(() => {
     if (!productMeta || !previewRow) return t('Product');
     return labelProductName(
-      productMeta.productName,
+      labelBaseProductName,
       previewRow.size,
       previewRow.color,
       previewQty,
     );
-  }, [productMeta, previewRow, previewQty, t]);
+  }, [productMeta, previewRow, previewQty, labelBaseProductName, t]);
 
   /** Every pack weight chip: presets plus any custom / saved quantity barcodes. */
   const weightChips = useMemo(() => {
@@ -927,7 +947,7 @@ export default function BarcodeLabelScreen() {
     const detail = itemQtyLabel(row, productMeta.uom);
     return {
       shopName,
-      productName: labelProductName(productMeta.productName, row.size, row.color, detail),
+      productName: labelProductName(labelBaseProductName, row.size, row.color, detail),
       detail,
       barcode,
       mrp: '',

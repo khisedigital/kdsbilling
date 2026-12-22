@@ -55,8 +55,8 @@ fun renderLabelBitmap(content: LabelContent, heightMm: Int = 28): Bitmap {
    * product name never clips on the left physical edge / unprintable dead zone of thermal heads.
    */
   val padX = 28
-  // ~1.2 mm top clearance — small padY was clipping the shop title on thermal heads.
-  val padY = maxOf(10, height / 22)
+  // ~1.75 mm top clearance — small padY clipped top Devanagari matras on thermal heads.
+  val padY = maxOf(14, height / 16)
   val lineGap = 3f
   val preferredFooter = 17f
   val bottomClear = 18f
@@ -100,15 +100,15 @@ fun renderLabelBitmap(content: LabelContent, heightMm: Int = 28): Bitmap {
     paint.textSize = shopSize
   }
 
-  // FontMetrics: draw baseline so the full ascent sits below padY (not clipped at top).
+  // FontMetrics: draw baseline so the full top/ascent sits below padY (not clipped at top).
   val shop = ellipsize(paint, shopSource, shopSize, maxShopWidth)
   val fm = paint.fontMetrics
-  y += -fm.ascent
+  y += if (shopIndic) maxOf(-fm.top, -fm.ascent) else -fm.ascent
   canvas.drawText(shop, (width / 2).toFloat(), y, paint)
   y += fm.descent + lineGap
 
   // ~2.5–3 mm. Smaller strokes heat into a dark blur on 203 dpi heads.
-  val productSize = if (indic) 20f else 18f
+  val productSize = if (indic) 22f else 18f
   val qtySize = if (indic) 18f else 17f
   val priceSize = if (indic) 22f else 20f
 
@@ -124,6 +124,7 @@ fun renderLabelBitmap(content: LabelContent, heightMm: Int = 28): Bitmap {
   val leftMax = (width - padX * 2 - rightWidth - gap).coerceAtLeast(width * 0.28f)
 
   paint.textSize = productSize
+  val bodyMetrics = paint.fontMetrics
   val productText = ellipsize(
     paint,
     content.productName.ifBlank { "Product" },
@@ -131,7 +132,7 @@ fun renderLabelBitmap(content: LabelContent, heightMm: Int = 28): Bitmap {
     leftMax,
   )
 
-  y += maxOf(productSize, qtySize, priceSize)
+  y += maxOf(if (indic) maxOf(-bodyMetrics.top, -bodyMetrics.ascent) else -bodyMetrics.ascent, qtySize, priceSize)
   paint.textAlign = Paint.Align.LEFT
   paint.textSize = productSize
   paint.isAntiAlias = DEVANAGARI.containsMatchIn(productText)
@@ -153,7 +154,7 @@ fun renderLabelBitmap(content: LabelContent, heightMm: Int = 28): Bitmap {
       canvas.drawText(qtyText, x, y, paint)
     }
   }
-  y += lineGap
+  y += (if (indic) maxOf(bodyMetrics.descent, 4f) else 2f) + lineGap
 
   paint.strokeWidth = 1f
   paint.style = Paint.Style.STROKE
@@ -217,14 +218,14 @@ fun renderLabelBitmap(content: LabelContent, heightMm: Int = 28): Bitmap {
   return bitmap
 }
 
-/** Pure black or white. A high cut (168) kept the gray halo and filled letter gaps. */
+/** Pure black or white. Match receipt threshold (136-140) so thin Devanagari matras do not break. */
 private fun solidify(bitmap: Bitmap) {
   val pixels = IntArray(bitmap.width * bitmap.height)
   bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
   for (i in pixels.indices) {
     val color = pixels[i]
     val lum = (Color.red(color) * 299 + Color.green(color) * 587 + Color.blue(color) * 114) / 1000
-    pixels[i] = if (lum < 128) Color.BLACK else Color.WHITE
+    pixels[i] = if (lum < 140) Color.BLACK else Color.WHITE
   }
   bitmap.setPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
 }

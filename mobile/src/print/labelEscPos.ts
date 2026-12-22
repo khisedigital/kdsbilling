@@ -67,10 +67,23 @@ function ellipsize(
   return end <= 0 ? ellipsis : `${parts.slice(0, end).join('')}${ellipsis}`;
 }
 
-function setPrinterFont(ctx: CanvasRenderingContext2D, sizePx: number, bold = false) {
+function indicFontFamily(sizePx: number): string {
   const size = Math.max(10, Math.round(sizePx));
-  const weight = bold ? '700' : '400';
-  const family = `Arial, Helvetica, "Segoe UI", ${DEVANAGARI_FONTS}, sans-serif`;
+  const loaded =
+    typeof document !== 'undefined' &&
+    ((globalThis as { __kdsIndicFont?: boolean }).__kdsIndicFont ||
+      document.fonts?.check?.(`400 ${size}px KdsDevanagari`));
+  return loaded ? `KdsDevanagari, ${DEVANAGARI_FONTS}` : DEVANAGARI_FONTS;
+}
+
+function setPrinterFont(ctx: CanvasRenderingContext2D, sizePx: number, bold = false, indic = false) {
+  const size = Math.max(10, Math.round(sizePx));
+  // Always regular weight for Devanagari — bold + 203 dpi thermal heat blurs loops and matras.
+  const weight = !indic && bold ? '700' : '400';
+  const indicFamily = indicFontFamily(size);
+  const family = indic
+    ? `${indicFamily}, Arial, sans-serif`
+    : `Arial, Helvetica, "Segoe UI", ${indicFamily}, sans-serif`;
   ctx.font = `${weight} ${size}px ${family}`;
 }
 
@@ -171,61 +184,6 @@ function drawBarcodeBars(
   }
 }
 
-/**
- * Snap text to pure black/white (strict cut — soft gray edges look blurry on thermal).
- * Optional 1px thicken is for thin Indic strokes only — never use it on barcode bars.
- */
-function hardenToMono(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  opts?: { thicken?: boolean; y0?: number; y1?: number },
-) {
-  const thicken = opts?.thicken === true;
-  const y0 = Math.max(0, opts?.y0 ?? 0);
-  const y1 = Math.min(height, opts?.y1 ?? height);
-  const image = ctx.getImageData(0, 0, width, height);
-  const px = image.data;
-  for (let y = y0; y < y1; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * 4;
-      const alpha = px[i + 3];
-      if (alpha < 128) {
-        px[i] = 255;
-        px[i + 1] = 255;
-        px[i + 2] = 255;
-        px[i + 3] = 255;
-        continue;
-      }
-      const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-      // Mid cut. A high cut (168) kept the gray halo and printed as a dark smear.
-      const on = lum < 128;
-      const v = on ? 0 : 255;
-      px[i] = v;
-      px[i + 1] = v;
-      px[i + 2] = v;
-      px[i + 3] = 255;
-    }
-  }
-  if (thicken) {
-    const copy = new Uint8ClampedArray(px);
-    for (let y = y0; y < y1; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const i = (y * width + x) * 4;
-        if (copy[i] === 0) continue;
-        const left = x > 0 && copy[i - 4] === 0;
-        const right = x + 1 < width && copy[i + 4] === 0;
-        if (left || right) {
-          px[i] = 0;
-          px[i + 1] = 0;
-          px[i + 2] = 0;
-        }
-      }
-    }
-  }
-  ctx.putImageData(image, 0, 0);
-}
-
 /** Fit human-readable barcode into the footer strip (long Code 128 codes shrink). */
 function fitBarcodeDigits(
   ctx: CanvasRenderingContext2D,
@@ -244,9 +202,75 @@ function fitBarcodeDigits(
   return { text: ellipsize(ctx, raw, maxWidth), size: 13 };
 }
 
+/** Measure true ink ascent/descent so Devanagari top & bottom matras never clip. */
+function measureIndicBox(
+  ctx: CanvasRenderingContext2D,
+  sample: string,
+  sizePx: number,
+  indic: boolean,
+): { ascent: number; descent: number; topPad: number; height: number } {
+  setPrinterFont(ctx, sizePx, !indic, indic);
+  const probeText = indic ? `${sample || ''}किर्ींुू` : (sample || 'Ag');
+  const probe = ctx.measureText(probeText) as TextMetrics & {
+    fontBoundingBoxAscent?: number;
+    fontBoundingBoxDescent?: number;
+  };
+  const ascent = Math.ceil(
+    Math.max(
+      probe.actualBoundingBoxAscent || 0,
+      indic ? (probe.fontBoundingBoxAscent || 0) : 0,
+      sizePx * (indic ? 1.0 : 0.85),
+    ),
+  );
+  const descent = Math.ceil(
+    Math.max(
+      probe.actualBoundingBoxDescent || 0,
+      indic ? (probe.fontBoundingBoxDescent || 0) : 0,
+      sizePx * (indic ? 0.38 : 0.25),
+    ),
+  );
+  const topPad = indic ? 4 : 2;
+  const bottomPad = indic ? 3 : 2;
+  return { ascent, descent, topPad, height: topPad + ascent + descent + bottomPad };
+}
+
 /**
- * Marathi has no thermal bitmap. Draw it large, then keep a dot only when most of
- * that block is ink, so the gray outline halo does not print as a blur.
+ * Downsample a 2× supersampled canvas into crisp pure black/white on the target context.
+ * Averaging 2×2 subpixels with a 136 luminance cut preserves thin Devanagari matras
+ * without thick gray halos or dilated ink blobs.
+ */
+function downsample2xToMono(
+  src: HTMLCanvasElement,
+  dstCtx: CanvasRenderingContext2D,
+  destX: number,
+  destY: number,
+  width: number,
+  height: number,
+): void {
+  const pen = src.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!pen) return;
+  const px = pen.getImageData(0, 0, width * 2, height * 2).data;
+  const srcW = width * 2;
+  dstCtx.fillStyle = '#000';
+  for (let py = 0; py < height; py += 1) {
+    for (let pxX = 0; pxX < width; pxX += 1) {
+      let sum = 0;
+      for (let sy = 0; sy < 2; sy += 1) {
+        for (let sx = 0; sx < 2; sx += 1) {
+          const i = ((py * 2 + sy) * srcW + (pxX * 2 + sx)) * 4;
+          sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+        }
+      }
+      if (sum / 4 < 136) {
+        dstCtx.fillRect(destX + pxX, destY + py, 1, 1);
+      }
+    }
+  }
+}
+
+/**
+ * Marathi has no thermal bitmap. Render at 2× in regular Devanagari font,
+ * measure true matra bounds, and downsample cleanly onto the 203 dpi grid.
  */
 function drawSnappedText(
   ctx: CanvasRenderingContext2D,
@@ -256,46 +280,32 @@ function drawSnappedText(
   size: number,
   maxWidth: number,
   align: 'left' | 'center' | 'right',
-): number {
-  const zoom = 3;
-  setPrinterFont(ctx, size, false);
+): { width: number; height: number } {
+  const zoom = 2;
+  setPrinterFont(ctx, size, false, true);
   const clipped = ellipsize(ctx, text, Math.max(8, maxWidth));
   const textW = Math.max(1, Math.ceil(ctx.measureText(clipped).width));
-  const textH = size + 2;
+  const box = measureIndicBox(ctx, clipped, size, true);
   const off = requireCanvas();
   off.width = textW * zoom;
-  off.height = textH * zoom;
+  off.height = box.height * zoom;
   const pen = off.getContext('2d', { alpha: false, willReadFrequently: true });
-  if (!pen) return textW;
+  if (!pen) return { width: textW, height: box.height };
+  pen.setTransform?.(zoom, 0, 0, zoom, 0, 0);
+  pen.imageSmoothingEnabled = false;
   pen.fillStyle = '#fff';
-  pen.fillRect(0, 0, off.width, off.height);
+  pen.fillRect(0, 0, textW, box.height);
   pen.fillStyle = '#000';
-  setPrinterFont(pen, size * zoom, false);
-  pen.textBaseline = 'top';
+  setPrinterFont(pen, size, false, true);
+  pen.textBaseline = 'alphabetic';
   pen.textAlign = 'left';
-  pen.fillText(clipped, 0, zoom);
-  const image = pen.getImageData(0, 0, off.width, off.height);
-  const px = image.data;
+  pen.fillText(clipped, 0, box.topPad + box.ascent);
   let destX = Math.round(x);
   if (align === 'center') destX = Math.round(x - textW / 2);
   if (align === 'right') destX = Math.round(x - textW);
   const destY = Math.round(top);
-  const need = Math.ceil((zoom * zoom) / 2);
-  ctx.fillStyle = '#000';
-  for (let py = 0; py < textH; py += 1) {
-    for (let pxX = 0; pxX < textW; pxX += 1) {
-      let dark = 0;
-      for (let sy = 0; sy < zoom; sy += 1) {
-        for (let sx = 0; sx < zoom; sx += 1) {
-          const i = ((py * zoom + sy) * off.width + (pxX * zoom + sx)) * 4;
-          const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-          if (lum < 150) dark += 1;
-        }
-      }
-      if (dark >= need) ctx.fillRect(destX + pxX, destY + py, 1, 1);
-    }
-  }
-  return textW;
+  downsample2xToMono(off, ctx, destX, destY, textW, box.height);
+  return { width: textW, height: box.height };
 }
 
 function pieceWidth(
@@ -307,7 +317,7 @@ function pieceWidth(
 ): number {
   if (!text) return 0;
   if (hasDevanagari(text)) {
-    setPrinterFont(ctx, size, false);
+    setPrinterFont(ctx, size, false, true);
     return Math.ceil(ctx.measureText(text).width);
   }
   return thermalWidth(text, scaleX, gap);
@@ -323,11 +333,12 @@ function drawPiece(
   maxWidth: number,
   align: 'left' | 'center' | 'right',
   gap = 1,
-): void {
-  if (!text) return;
+  indicSizePx?: number,
+): number {
+  if (!text) return 0;
   if (hasDevanagari(text)) {
-    drawSnappedText(ctx, text, x, top, thermalHeight(scaleY), maxWidth, align);
-    return;
+    const drawn = drawSnappedText(ctx, text, x, top, indicSizePx ?? thermalHeight(scaleY), maxWidth, align);
+    return drawn.height;
   }
   const drawn = clipThermal(text, maxWidth, scaleX, gap);
   const width = thermalWidth(drawn, scaleX, gap);
@@ -335,6 +346,7 @@ function drawPiece(
   if (align === 'center') left = Math.round(x - width / 2);
   if (align === 'right') left = Math.round(x - width);
   drawThermalText(ctx, drawn, left, top, scaleX, scaleY, gap);
+  return thermalHeight(scaleY);
 }
 
 /**
@@ -368,7 +380,8 @@ export function renderGapLabelCanvas(
   const padX = 28;
   const padLeft = padX;
   const padRight = padX;
-  const padY = 8;
+  // ~1.75 mm top clearance so gap-aligned heads do not slice the top of Devanagari matras.
+  const padY = 14;
   const bodyGap = 1;
   const shopSource = (content.shopName.trim() || 'Shop').replace(/[A-Za-z]+/g, (word) => word.toUpperCase());
   const shopIndic = hasDevanagari(shopSource);
@@ -388,21 +401,49 @@ export function renderGapLabelCanvas(
   const qtyText = content.detail.trim().replace(/\s+/g, '');
   const priceText = (content.price || content.mrp || '').trim().replace(/\s+/g, '');
 
-  drawPiece(ctx, shopSource, width / 2, y, shopSX, shopSY, width - padLeft - padRight, 'center', bodyGap);
-  y += shopH + 4;
+  const drawnShopH = drawPiece(
+    ctx,
+    shopSource,
+    width / 2,
+    y,
+    shopSX,
+    shopSY,
+    width - padLeft - padRight,
+    'center',
+    bodyGap,
+  );
+  y += Math.max(shopH, drawnShopH) + 3;
 
   const rowTop = y;
+  const hasQtyInName = qtyText && productSource.toLowerCase().includes(qtyText.toLowerCase());
+  const fullProduct = [productSource, !hasQtyInName ? qtyText : ''].filter(Boolean).join(' ');
+  const productIndic = hasDevanagari(fullProduct);
+  // 22px for Devanagari so conjuncts and matras stay legible at 203 dpi (16px broke strokes).
+  const indicBodyPx = 22;
+  const expectedProductH = productIndic
+    ? measureIndicBox(ctx, fullProduct, indicBodyPx, true).height
+    : bodyH;
   const priceW = pieceWidth(ctx, priceText, bodySX, bodyH, bodyGap);
   let rightEdge = width - padRight;
   if (priceText) {
-    drawPiece(ctx, priceText, rightEdge, rowTop, bodySX, bodySY, priceW + 2, 'right', bodyGap);
+    const priceY = rowTop + Math.max(0, Math.floor((expectedProductH - bodyH) / 2));
+    drawPiece(ctx, priceText, rightEdge, priceY, bodySX, bodySY, priceW + 2, 'right', bodyGap);
     rightEdge -= priceW + 6;
   }
-  const hasQtyInName = qtyText && productSource.toLowerCase().includes(qtyText.toLowerCase());
-  const fullProduct = [productSource, !hasQtyInName ? qtyText : ''].filter(Boolean).join(' ');
   const leftMax = Math.max(64, rightEdge - padLeft);
-  drawPiece(ctx, fullProduct, padLeft, rowTop, bodySX, bodySY, leftMax, 'left', bodyGap);
-  y = rowTop + bodyH + 3;
+  const drawnProductH = drawPiece(
+    ctx,
+    fullProduct,
+    padLeft,
+    rowTop,
+    bodySX,
+    bodySY,
+    leftMax,
+    'left',
+    bodyGap,
+    indicBodyPx,
+  );
+  y = rowTop + Math.max(bodyH, drawnProductH) + 3;
 
   ctx.fillStyle = '#000';
   ctx.fillRect(padLeft, Math.round(y), width - padLeft - padRight, 1);
@@ -746,64 +787,87 @@ function renderLabelTextBand(content: GapLabelContent, pageW = TSPL_PAGE_WIDTH):
   const padX = 28;
   const padLeft = padX;
   const padRight = padX;
-  // Larger px + thicken — Marathi bitmap was too light/small on TE244; Latin stays clean at 18px.
-  const shopIndic = hasDevanagari(content.shopName);
-  const shopSize = shopIndic ? 24 : 18;
-  const productSize = 22;
-  const qtySize = 20;
-  const priceSize = 24;
-  const height = 4 + shopSize + 4 + Math.max(productSize, qtySize, priceSize) + 6;
-  const canvas = requireCanvas();
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
-  if (!ctx) throw new Error('Could not prepare the label image.');
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = '#000';
-  ctx.imageSmoothingEnabled = false;
 
   const shopSource = (content.shopName.trim() || 'Shop').replace(/[A-Za-z]+/g, (word) => word.toUpperCase());
   const productSource = content.productName.trim() || 'Product';
   const qtyText = content.detail.trim().replace(/\s+/g, '');
   const priceText = (content.price || content.mrp || '').trim().replace(/\s+/g, '');
 
-  setPrinterFont(ctx, shopSize, true);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  const shop = ellipsize(ctx, shopSource, width - padLeft - padRight);
-  drawCleanText(ctx, shop, width / 2, 3);
+  const shopIndic = hasDevanagari(shopSource);
+  const productIndic = hasDevanagari(productSource) || hasDevanagari(qtyText);
+  const priceIndic = hasDevanagari(priceText);
+  const shopSize = shopIndic ? 24 : 18;
+  const productSize = productIndic ? 24 : 22;
+  const qtySize = 20;
+  const priceSize = 22;
 
-  const nameY = 3 + shopSize + 4 + productSize;
-  setPrinterFont(ctx, priceSize, true);
-  const priceW = priceText ? ctx.measureText(priceText).width : 0;
+  const canvas = requireCanvas();
+  const measureCtx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!measureCtx) throw new Error('Could not prepare the label image.');
+
+  const shopBox = measureIndicBox(measureCtx, shopSource, shopSize, shopIndic);
+  const productBox = measureIndicBox(measureCtx, productSource, productSize, productIndic);
+  const rowAscent = Math.max(productBox.ascent, priceSize);
+  const rowDescent = productBox.descent;
+  const rowGap = 4;
+  const topPad = shopBox.topPad;
+  const height = topPad + shopBox.ascent + shopBox.descent + 2 + rowGap + rowAscent + rowDescent + 3;
+
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!ctx) throw new Error('Could not prepare the label image.');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = false;
+
+  // Render at 2× in regular Devanagari font (no bold / no 1px dilation) so strokes stay crisp.
+  const off = requireCanvas();
+  off.width = width * 2;
+  off.height = height * 2;
+  const pen = off.getContext('2d', { alpha: false, willReadFrequently: true });
+  if (!pen) throw new Error('Could not prepare the label image.');
+  pen.setTransform?.(2, 0, 0, 2, 0, 0);
+  pen.imageSmoothingEnabled = false;
+  pen.fillStyle = '#fff';
+  pen.fillRect(0, 0, width, height);
+  pen.fillStyle = '#000';
+
+  setPrinterFont(pen, shopSize, true, shopIndic);
+  pen.textAlign = 'center';
+  pen.textBaseline = 'alphabetic';
+  const shop = ellipsize(pen, shopSource, width - padLeft - padRight);
+  drawCleanText(pen, shop, width / 2, topPad + shopBox.ascent);
+
+  const nameY = topPad + shopBox.ascent + shopBox.descent + 2 + rowGap + rowAscent;
+  setPrinterFont(pen, priceSize, true, priceIndic);
+  const priceW = priceText ? pen.measureText(priceText).width : 0;
   if (priceText) {
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'alphabetic';
-    setPrinterFont(ctx, priceSize, true);
-    drawCleanText(ctx, priceText, width - padRight, nameY);
+    pen.textAlign = 'right';
+    pen.textBaseline = 'alphabetic';
+    drawCleanText(pen, priceText, width - padRight, nameY);
   }
 
   const hasQtyInName = qtyText && productSource.toLowerCase().includes(qtyText.toLowerCase());
   const leftMax = Math.max(width * 0.34, width - padLeft - padRight - (priceW ? priceW + 8 : 0));
-  setPrinterFont(ctx, productSize, true);
+  setPrinterFont(pen, productSize, true, productIndic);
   let productText = '';
   if (hasQtyInName || !qtyText) {
-    productText = ellipsize(ctx, productSource, leftMax);
+    productText = ellipsize(pen, productSource, leftMax);
   } else {
-    setPrinterFont(ctx, qtySize, true);
-    const qtyW = ctx.measureText(` ${qtyText}`).width;
-    setPrinterFont(ctx, productSize, true);
+    setPrinterFont(pen, qtySize, true, hasDevanagari(qtyText));
+    const qtyW = pen.measureText(` ${qtyText}`).width;
+    setPrinterFont(pen, productSize, true, productIndic);
     const nameMax = Math.max(20, leftMax - qtyW);
-    const namePart = ellipsize(ctx, productSource, nameMax);
+    const namePart = ellipsize(pen, productSource, nameMax);
     productText = `${namePart} ${qtyText}`;
   }
 
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  drawCleanText(ctx, productText, padLeft, nameY);
-  // Thicken Indic strokes so they survive thermal + TSPL invert.
-  hardenToMono(ctx, width, height, { thicken: true });
+  pen.textAlign = 'left';
+  pen.textBaseline = 'alphabetic';
+  drawCleanText(pen, productText, padLeft, nameY);
+
+  downsample2xToMono(off, ctx, 0, 0, width, height);
   return canvas;
 }
 
@@ -884,7 +948,8 @@ export function buildGapLabelTspl(
   const band = renderLabelTextBand(content, pageW);
   const raster = canvasToTsplBitmap(band);
   const bandX = Math.max(0, Math.floor((pageW - band.width) / 2));
-  const bandY = 2;
+  // 12 dots (~1.5 mm) top margin so gap alignment never clips the top of the label.
+  const bandY = 12;
   barcodeY = bandY + raster.height + 4;
   const barH = Math.max(28, pageH - barcodeY - hri - bottomPad);
   const preamble = encodeAscii(

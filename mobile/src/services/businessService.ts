@@ -8,6 +8,12 @@ import {
 import { isOfflineNow as isBillOfflineNow } from '../offline/connectivityStore';
 import { sqliteSaveSale as cacheBillLocally } from '../offline/sqliteApi';
 
+function triggerAutoSync(): void {
+  void import('../offline/syncEngine')
+    .then((m) => m.scheduleAutoSync?.())
+    .catch(() => undefined);
+}
+
 export interface BillDetail {
   id: string;
   bill_number: string;
@@ -234,6 +240,7 @@ export async function holdBill(name: string, cartData: unknown, customerId?: str
         op: 'create',
         payload: held,
       });
+      triggerAutoSync();
       return held;
     }
   } catch {
@@ -271,6 +278,7 @@ export async function resumeHeldBill(id: string) {
         op: 'delete',
         payload: { id },
       });
+      triggerAutoSync();
       return held;
     }
   } catch (err) {
@@ -292,6 +300,7 @@ export async function deleteHeldBill(id: string) {
         op: 'delete',
         payload: { id },
       });
+      triggerAutoSync();
       return { ok: true };
     }
   } catch {
@@ -364,6 +373,7 @@ export async function createCustomer(
           op: 'create',
           payload: customer,
         });
+        triggerAutoSync();
         return customer;
       }
     } catch {
@@ -398,6 +408,7 @@ export async function updateCustomer(
           op: 'update',
           payload: customer,
         });
+        triggerAutoSync();
         return customer;
       }
     } catch {
@@ -421,6 +432,7 @@ export async function deleteCustomer(id: string) {
         op: 'delete',
         payload: { id },
       });
+      triggerAutoSync();
       return { success: true, id };
     }
   } catch {
@@ -441,6 +453,7 @@ export async function deleteCustomer(id: string) {
         op: 'delete',
         payload: { id },
       });
+      triggerAutoSync();
       return { success: true, id };
     }
     throw err;
@@ -486,6 +499,7 @@ export async function createReturn(
           op: 'create',
           payload: row,
         });
+        triggerAutoSync();
         return row;
       }
     } catch {
@@ -961,6 +975,7 @@ export async function createExpense(payload: Record<string, unknown>) {
         op: 'create',
         payload: expense,
       });
+      triggerAutoSync();
       return expense;
     }
   } catch {
@@ -1087,6 +1102,7 @@ export async function createDailyClosing(
           op: 'create',
           payload: { ...payload, id },
         });
+        triggerAutoSync();
         return row;
       }
     } catch {
@@ -1149,6 +1165,7 @@ export async function updateDailyClosing(
           op: 'update',
           payload: { ...payload, id },
         });
+        triggerAutoSync();
         return row;
       }
     } catch {

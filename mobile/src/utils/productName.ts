@@ -11,10 +11,14 @@ export function screenProductName(name: string, nameMr?: string | null): string 
  * Printed bill / saved line name follows Shop → Bill language.
  * Marathi bill → Marathi name when set, otherwise English.
  */
-export function billProductName(name: string, nameMr?: string | null): string {
+export function billProductName(
+  name: string,
+  nameMr?: string | null,
+  billLang: AppLanguage = useLanguageStore.getState().bill,
+): string {
   const english = String(name || '').trim();
   const marathi = String(nameMr || '').trim();
-  if (useLanguageStore.getState().bill === 'mr' && marathi) return marathi;
+  if (billLang === 'mr' && marathi) return marathi;
   return english || marathi;
 }
 

@@ -71,6 +71,7 @@ export async function updateProfile(payload: { name: string; phone: string }): P
             op: 'update',
             payload: { name: cleanName, phone },
           });
+          void import('../offline/syncEngine').then((m) => m.scheduleAutoSync?.()).catch(() => undefined);
         } catch {
           /* ignore session caching errors */
         }

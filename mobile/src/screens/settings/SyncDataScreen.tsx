@@ -36,7 +36,7 @@ export default function SyncDataScreen() {
 
   useEffect(() => {
     void refreshMeta().catch((err) => console.error('[KDSPOZ] sync status refresh failed:', err));
-  }, [refreshMeta]);
+  }, [refreshMeta, syncing]);
 
   const handleSync = async () => {
     if (syncing || !online) return;

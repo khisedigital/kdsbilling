@@ -42,10 +42,33 @@ import {
 } from './sqliteApi';
 
 let running = false;
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 const PRODUCT_ID_MAP_KEY = 'product_sync_id_map';
+const PRODUCT_AUTO_SYNC_DEBOUNCE_MS = 800;
+const PRODUCT_AUTO_SYNC_INTERVAL_MS = 120_000;
 
 type ProductIdMap = Record<string, string>;
 type QueueItem = Awaited<ReturnType<typeof localListSyncQueue>>[number];
+
+function isProductSyncQueueItem(row: QueueItem): boolean {
+  if (row.entityType === 'product' || row.entityType === 'product_favorites_bulk' || row.entityType === 'price_bulk') {
+    return true;
+  }
+  return row.entityType === 'stock_movement' && row.payload?.productEditMovement === true;
+}
+
+function canAutoSync(): boolean {
+  if (!isDesktopOfflineCapable()) return false;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  const conn = useConnectivityStore.getState();
+  if (conn.manualOffline || !conn.online || conn.syncing || running) return false;
+  const token = useAuthStore.getState().accessToken;
+  return Boolean(token && token !== 'local-offline-token');
+}
+
+function canAutoSyncProducts(): boolean {
+  return hasSqliteBridge() && canAutoSync();
+}
 
 class LocalOnlySyncError extends Error {}
 
@@ -672,7 +695,9 @@ async function pushSyncQueueItem(row: {
 }
 
 /** Push pending sales + generic sync_queue (desktop → live DB). */
-export async function flushOutbox(): Promise<{ synced: number; failed: number; skipped?: number }> {
+export async function flushOutbox(options?: {
+  productOnly?: boolean;
+}): Promise<{ synced: number; failed: number; skipped?: number }> {
   if (!isDesktopOfflineCapable()) return { synced: 0, failed: 0 };
   if (!navigator.onLine) {
     useConnectivityStore.getState().setOnline(false);
@@ -681,6 +706,7 @@ export async function flushOutbox(): Promise<{ synced: number; failed: number; s
   if (running) return { synced: 0, failed: 0 };
   running = true;
 
+  const productOnly = options?.productOnly === true;
   let synced = 0;
   let failed = 0;
   let skipped = 0;
@@ -691,11 +717,12 @@ export async function flushOutbox(): Promise<{ synced: number; failed: number; s
         throw new Error('Restart the desktop app to enable safe sync');
       }
     }
-    if (hasSqliteBridge()) await sqliteRetryMissingVariantSales();
+    if (!productOnly && hasSqliteBridge()) await sqliteRetryMissingVariantSales();
     const storedMap = hasSqliteBridge() ? await sqliteGetMeta(PRODUCT_ID_MAP_KEY) : null;
     const ids: ProductIdMap = storedMap ? JSON.parse(storedMap) : {};
-    const queue = hasSqliteBridge() ? await localListSyncQueue() : [];
-    const sales = await listOutboxSales();
+    const allQueue = hasSqliteBridge() ? await localListSyncQueue() : [];
+    const queue = productOnly ? allQueue.filter(isProductSyncQueueItem) : allQueue;
+    const sales = productOnly ? [] : await listOutboxSales();
     const verifiedVariants = new Set<string>();
     const pending = [
       ...queue.map((row) => ({ kind: 'queue' as const, row })),
@@ -843,31 +870,10 @@ async function pullServerClosings(insertOnly = false): Promise<number> {
   return items.length;
 }
 
-/**
- * Pull live database → local SQLite (mobile / other devices' online changes).
- * Always uses forceNetwork / direct API — never the local cache.
- */
-export async function pullEverythingToSqlite(): Promise<{
-  products: number;
-  categories: number;
-  brands: number;
-  customers: number;
-  sales: number;
-  expenses: number;
-  returns: number;
-  closings: number;
-  errors?: string[];
-}> {
-  if (!hasSqliteBridge()) throw new Error('Local database is unavailable');
-  if (!navigator.onLine) throw new Error('No internet connection');
-
-  const pullErrors: string[] = [];
-  const status = await sqliteStatus();
-  if (typeof status?.localOnlyCount !== 'number' || (status.syncGuardVersion || 0) < 1) {
-    throw new Error('Restart the desktop app to enable safe sync');
-  }
-  const insertOnly = status.localOnlyCount > 0;
-
+async function pullCatalogData(
+  insertOnly: boolean,
+  pullErrors: string[],
+): Promise<{ products: number; categories: number; brands: number }> {
   // Products are critical — do not swallow failures into an empty upsert (that leaves
   // desktop missing everything created on mobile).
   // Prefer all non-deleted products (no status filter) so newly created rows are included.
@@ -894,7 +900,7 @@ export async function pullEverythingToSqlite(): Promise<{
     }
   }
 
-  const [categories, brands, shop, customers, suppliers, expenseCats, units, taxGroups] = await Promise.all([
+  const [categories, brands, units, taxGroups] = await Promise.all([
     (insertOnly
       ? api.get('/categories').then((response) => response.data?.data || [])
       : fetchCategories(undefined, { forceNetwork: true })).catch((err) => {
@@ -905,29 +911,6 @@ export async function pullEverythingToSqlite(): Promise<{
       pullErrors.push(apiError(err, 'Could not download brands'));
       return [];
     }),
-    (insertOnly
-      ? api.get('/shop-settings').then((response) => response.data?.data || null)
-      : getShopSettings({ forceNetwork: true })).catch((err) => {
-      pullErrors.push(apiError(err, 'Could not download shop settings'));
-      return null;
-    }),
-    fetchCustomers(undefined, { forceNetwork: true })
-      .catch((err) => {
-        pullErrors.push(apiError(err, 'Could not download customers'));
-        return [];
-      }),
-    fetchSuppliers(undefined, { forceNetwork: true })
-      .catch((err) => {
-        pullErrors.push(apiError(err, 'Could not download suppliers'));
-        return [];
-      }),
-    api
-      .get('/expense-categories')
-      .then((r) => r.data?.data || [])
-      .catch((err) => {
-        pullErrors.push(apiError(err, 'Could not download expense categories'));
-        return [];
-      }),
     api
       .get('/units')
       .then((r) => r.data?.data || [])
@@ -943,8 +926,6 @@ export async function pullEverythingToSqlite(): Promise<{
         return [];
       }),
   ]);
-
-  const supplierRows = Array.isArray(suppliers) ? suppliers : [];
 
   {
     const storedMap = await sqliteGetMeta(PRODUCT_ID_MAP_KEY);
@@ -1012,6 +993,110 @@ export async function pullEverythingToSqlite(): Promise<{
       console.error('[KDSPOZ] catalog replace failed:', err);
     }
   }
+
+  const bridge = getDesktopBridge();
+  if (bridge?.sqliteReplaceJsonTable) {
+    const shopCode = useAuthStore.getState().savedLogin?.shopCode || 'default';
+    if (Array.isArray(units) && units.length) {
+      await bridge.sqliteReplaceJsonTable({
+        shopCode,
+        table: 'units',
+        rows: units,
+        insertOnly,
+      });
+    }
+    if (Array.isArray(taxGroups) && taxGroups.length) {
+      await bridge.sqliteReplaceJsonTable({
+        shopCode,
+        table: 'tax_groups',
+        rows: taxGroups,
+        insertOnly,
+      });
+    }
+  }
+
+  // Refresh disk cache from the live pull so Billing / ProductList see new mobile rows.
+  // Write then bump once (do not invalidate-first — that races listeners onto an empty cache).
+  try {
+    if (products.length) {
+      await writeCachedProducts(products, products.length, 'replace');
+    }
+    if (categories.length && !insertOnly) {
+      await writeCachedCategories(categories);
+    }
+    bumpCatalogRevision();
+  } catch (err) {
+    console.warn('[KDSPOZ] catalog cache refresh failed:', err);
+    bumpCatalogRevision();
+  }
+
+  if (!insertOnly && products.length && catalogWritten === 0 && !pullErrors.some((e) => /local database/i.test(e))) {
+    pullErrors.push(`Downloaded ${products.length} products but none were saved locally`);
+  } else if (!products.length && categories.length > 0 && !pullErrors.length) {
+    // Shop has categories on live but product download returned empty — likely auth/API issue.
+    pullErrors.push('Downloaded 0 products from live database');
+  }
+
+  return {
+    products: products.length ? catalogWritten : 0,
+    categories: categoriesWritten,
+    brands: brandsWritten,
+  };
+}
+
+/**
+ * Pull live database → local SQLite (mobile / other devices' online changes).
+ * Always uses forceNetwork / direct API — never the local cache.
+ */
+export async function pullEverythingToSqlite(): Promise<{
+  products: number;
+  categories: number;
+  brands: number;
+  customers: number;
+  sales: number;
+  expenses: number;
+  returns: number;
+  closings: number;
+  errors?: string[];
+}> {
+  if (!hasSqliteBridge()) throw new Error('Local database is unavailable');
+  if (!navigator.onLine) throw new Error('No internet connection');
+
+  const pullErrors: string[] = [];
+  const status = await sqliteStatus();
+  if (typeof status?.localOnlyCount !== 'number' || (status.syncGuardVersion || 0) < 1) {
+    throw new Error('Restart the desktop app to enable safe sync');
+  }
+  const insertOnly = status.localOnlyCount > 0;
+
+  const [catalog, shop, customers, suppliers, expenseCats] = await Promise.all([
+    pullCatalogData(insertOnly, pullErrors),
+    (insertOnly
+      ? api.get('/shop-settings').then((response) => response.data?.data || null)
+      : getShopSettings({ forceNetwork: true })).catch((err) => {
+      pullErrors.push(apiError(err, 'Could not download shop settings'));
+      return null;
+    }),
+    fetchCustomers(undefined, { forceNetwork: true })
+      .catch((err) => {
+        pullErrors.push(apiError(err, 'Could not download customers'));
+        return [];
+      }),
+    fetchSuppliers(undefined, { forceNetwork: true })
+      .catch((err) => {
+        pullErrors.push(apiError(err, 'Could not download suppliers'));
+        return [];
+      }),
+    api
+      .get('/expense-categories')
+      .then((r) => r.data?.data || [])
+      .catch((err) => {
+        pullErrors.push(apiError(err, 'Could not download expense categories'));
+        return [];
+      }),
+  ]);
+
+  const supplierRows = Array.isArray(suppliers) ? suppliers : [];
   if (shop && (!insertOnly || !(await sqliteReadShopSettings()))) await sqliteSaveShopSettings(shop);
   const customerRows = Array.isArray(customers)
     ? customers
@@ -1042,22 +1127,6 @@ export async function pullEverythingToSqlite(): Promise<{
         insertOnly,
       });
     }
-    if (bridge?.sqliteReplaceJsonTable && Array.isArray(units) && units.length) {
-      await bridge.sqliteReplaceJsonTable({
-        shopCode,
-        table: 'units',
-        rows: units,
-        insertOnly,
-      });
-    }
-    if (bridge?.sqliteReplaceJsonTable && Array.isArray(taxGroups) && taxGroups.length) {
-      await bridge.sqliteReplaceJsonTable({
-        shopCode,
-        table: 'tax_groups',
-        rows: taxGroups,
-        insertOnly,
-      });
-    }
   }
 
   // Bills / expenses / returns / closings created on mobile (online) → desktop local DB.
@@ -1070,28 +1139,6 @@ export async function pullEverythingToSqlite(): Promise<{
   const returns = await pullServerReturns(insertOnly).catch(onPullError('Could not download returns'));
   const closings = await pullServerClosings(insertOnly).catch(onPullError('Could not download closings'));
 
-  // Refresh disk cache from the live pull so Billing / ProductList see new mobile rows.
-  // Write then bump once (do not invalidate-first — that races listeners onto an empty cache).
-  try {
-    if (products.length) {
-      await writeCachedProducts(products, products.length, 'replace');
-    }
-    if (categories.length && !insertOnly) {
-      await writeCachedCategories(categories);
-    }
-    bumpCatalogRevision();
-  } catch (err) {
-    console.warn('[KDSPOZ] catalog cache refresh failed:', err);
-    bumpCatalogRevision();
-  }
-
-  if (!insertOnly && products.length && catalogWritten === 0 && !pullErrors.some((e) => /local database/i.test(e))) {
-    pullErrors.push(`Downloaded ${products.length} products but none were saved locally`);
-  } else if (!products.length && categories.length > 0 && !pullErrors.length) {
-    // Shop has categories on live but product download returned empty — likely auth/API issue.
-    pullErrors.push('Downloaded 0 products from live database');
-  }
-
   if (pullErrors.length) {
     useConnectivityStore.getState().setLastSyncError(pullErrors[0]);
   }
@@ -1099,9 +1146,9 @@ export async function pullEverythingToSqlite(): Promise<{
   await sqliteSetMeta('last_pull_at', new Date().toISOString());
   return {
     // Report what landed in SQLite (0 if download or local write failed).
-    products: products.length ? catalogWritten : 0,
-    categories: categoriesWritten,
-    brands: brandsWritten,
+    products: catalog.products,
+    categories: catalog.categories,
+    brands: catalog.brands,
     customers: customersWritten,
     sales,
     expenses,
@@ -1128,13 +1175,28 @@ export type SyncResult = {
   };
 };
 
+async function finishSyncCycle(): Promise<void> {
+  useConnectivityStore.getState().setSyncing(false);
+  if (hasSqliteBridge()) {
+    await sqliteStatus()
+      .then((s) => {
+        if (s?.pendingSales != null) {
+          useConnectivityStore.getState().setPendingCount(Number(s.pendingSales) || 0);
+        }
+      })
+      .catch(() => undefined);
+  } else {
+    await refreshPendingCount();
+  }
+}
+
 /**
  * Two-way sync with live DB (mobile is online-only, so live DB may have newer masters/bills):
  * Push local changes before pulling, so a download cannot overwrite pending edits.
  */
 export async function syncNow(): Promise<SyncResult> {
   if (!isDesktopOfflineCapable()) return { synced: 0, failed: 0 };
-  if (useConnectivityStore.getState().syncing) return { synced: 0, failed: 0 };
+  if (useConnectivityStore.getState().syncing || running) return { synced: 0, failed: 0 };
   if (!navigator.onLine) {
     useConnectivityStore.getState().setOnline(false);
     useConnectivityStore.getState().setLastSyncError('No internet connection');
@@ -1160,32 +1222,142 @@ export async function syncNow(): Promise<SyncResult> {
     useConnectivityStore.getState().setLastSyncError(message);
     return { synced: 0, failed: 1 };
   } finally {
-    useConnectivityStore.getState().setSyncing(false);
-    if (hasSqliteBridge()) {
-      void sqliteStatus().then((s) => {
-        if (s?.pendingSales != null) {
-          useConnectivityStore.getState().setPendingCount(Number(s.pendingSales) || 0);
-        }
-      });
-    } else {
-      await refreshPendingCount();
-    }
+    await finishSyncCycle();
   }
+}
+
+/**
+ * Automatic two-way product sync when internet is available:
+ * pushes queued product changes and pulls latest catalog without touching pending sales/bills.
+ */
+export async function syncProductsNow(): Promise<SyncResult> {
+  if (!canAutoSyncProducts()) return { synced: 0, failed: 0 };
+
+  useConnectivityStore.getState().setSyncing(true);
+  useConnectivityStore.getState().setLastSyncError('');
+  try {
+    const push = await flushOutbox({ productOnly: true });
+    if (push.failed) return push;
+    const status = await sqliteStatus();
+    if (typeof status?.localOnlyCount !== 'number' || (status.syncGuardVersion || 0) < 1) {
+      throw new Error('Restart the desktop app to enable safe sync');
+    }
+    const pullErrors: string[] = [];
+    const catalog = await pullCatalogData(status.localOnlyCount > 0, pullErrors);
+    if (pullErrors.length) {
+      useConnectivityStore.getState().setLastSyncError(pullErrors[0]);
+      return {
+        ...push,
+        failed: push.failed + 1,
+        pulled: { ...catalog, customers: 0, errors: pullErrors },
+      };
+    }
+    const syncedAt = new Date().toISOString();
+    await sqliteSetMeta('last_product_sync_at', syncedAt).catch(() => undefined);
+    if (!status.pendingSales && !status.pendingQueue) {
+      await sqliteSetMeta('last_sync_at', syncedAt).catch(() => undefined);
+      useConnectivityStore.getState().setLastSyncAt(syncedAt);
+    }
+    return {
+      ...push,
+      pulled: { ...catalog, customers: 0 },
+    };
+  } catch (err) {
+    const message = apiError(err, err instanceof Error ? err.message : String(err));
+    useConnectivityStore.getState().setLastSyncError(message);
+    return { synced: 0, failed: 1 };
+  } finally {
+    await finishSyncCycle();
+  }
+}
+
+/** Debounce automatic full two-way sync (bills, customers, products, etc.) when online. */
+export function scheduleAutoSync(delayMs = PRODUCT_AUTO_SYNC_DEBOUNCE_MS): void {
+  if (autoSyncTimer) {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = null;
+  }
+  if (!canAutoSync()) return;
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    if (canAutoSync()) {
+      void syncNow();
+    }
+  }, Math.max(0, delayMs));
+}
+
+/** Debounce automatic product sync after local product changes or reconnects. */
+export function scheduleProductAutoSync(delayMs = PRODUCT_AUTO_SYNC_DEBOUNCE_MS): void {
+  if (autoSyncTimer) {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = null;
+  }
+  if (!canAutoSyncProducts()) return;
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    if (canAutoSyncProducts()) {
+      void syncProductsNow();
+    }
+  }, Math.max(0, delayMs));
 }
 
 export function startOutboxSync(): () => void {
   if (!isDesktopOfflineCapable()) return () => {};
   void refreshPendingCount();
+
   const onOnline = () => {
     const s = useConnectivityStore.getState();
     if (s.manualOffline) return;
     s.setOnline(true);
+    scheduleAutoSync(500);
   };
-  const onOffline = () => useConnectivityStore.getState().setOnline(false);
-  window.addEventListener('online', onOnline);
-  window.addEventListener('offline', onOffline);
+  const onOffline = () => {
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    useConnectivityStore.getState().setOnline(false);
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+  }
+
+  const unsubConn = useConnectivityStore.subscribe?.((state, prev) => {
+    if (!prev.online && state.online && !state.manualOffline) {
+      scheduleAutoSync(500);
+    }
+  });
+  const unsubAuth = useAuthStore.subscribe?.((state, prev) => {
+    const prevOnlineAuth = Boolean(prev.accessToken && prev.accessToken !== 'local-offline-token');
+    const nextOnlineAuth = Boolean(state.accessToken && state.accessToken !== 'local-offline-token');
+    if (!prevOnlineAuth && nextOnlineAuth) {
+      scheduleAutoSync(1000);
+    }
+  });
+
+  if (canAutoSync()) {
+    scheduleAutoSync(1500);
+  }
+
+  const periodicTimer = setInterval(() => {
+    if (canAutoSync()) {
+      void syncNow();
+    }
+  }, PRODUCT_AUTO_SYNC_INTERVAL_MS);
+
   return () => {
-    window.removeEventListener('online', onOnline);
-    window.removeEventListener('offline', onOffline);
+    if (autoSyncTimer) {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = null;
+    }
+    clearInterval(periodicTimer);
+    unsubConn?.();
+    unsubAuth?.();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    }
   };
 }

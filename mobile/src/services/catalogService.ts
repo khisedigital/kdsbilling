@@ -40,6 +40,12 @@ function normalizeNameMr<T extends { name_mr?: string | null; nameMr?: string | 
   return { ...row, name_mr, nameMr: name_mr };
 }
 
+function triggerProductAutoSync(): void {
+  void import('../offline/syncEngine')
+    .then((m) => m.scheduleAutoSync?.())
+    .catch(() => undefined);
+}
+
 /** Keep embedded `uom` in sync with `uom_id` (stale cache often keeps pcs while id is kg). */
 export function attachUnitsToProducts(products: Product[], units: UnitOfMeasure[]): Product[] {
   if (!products?.length || !units?.length) return products || [];
@@ -270,6 +276,7 @@ export async function createCategory(payload: {
         payload: category,
       });
       void invalidateCachedCategories();
+      triggerProductAutoSync();
       return category;
     }
   } catch {
@@ -320,6 +327,7 @@ export async function updateCategory(id: string, payload: {
         payload: category,
       });
       void invalidateCachedCategories();
+      triggerProductAutoSync();
       return category;
     }
   } catch {
@@ -345,6 +353,7 @@ export async function deleteCategory(id: string) {
       });
       void invalidateCachedCategories();
       void invalidateCatalogCache();
+      triggerProductAutoSync();
       return { success: true, id };
     }
   } catch {
@@ -369,6 +378,7 @@ export async function deleteCategory(id: string) {
       });
       void invalidateCachedCategories();
       void invalidateCatalogCache();
+      triggerProductAutoSync();
       return { success: true, id };
     }
     throw err;
@@ -426,6 +436,7 @@ export async function createBrand(payload: {
         op: 'create',
         payload: brand,
       });
+      triggerProductAutoSync();
       return brand;
     }
   } catch {
@@ -466,6 +477,7 @@ export async function updateBrand(id: string, payload: {
         op: 'update',
         payload: brand,
       });
+      triggerProductAutoSync();
       return brand;
     }
   } catch {
@@ -489,6 +501,7 @@ export async function deleteBrand(id: string) {
         payload: { id },
       });
       void invalidateCatalogCache();
+      triggerProductAutoSync();
       return { success: true, id };
     }
   } catch {
@@ -511,6 +524,7 @@ export async function deleteBrand(id: string) {
         payload: { id },
       });
       void invalidateCatalogCache();
+      triggerProductAutoSync();
       return { success: true, id };
     }
     throw err;
@@ -853,6 +867,7 @@ export async function setProductFavorite(id: string, isFavorite: boolean): Promi
         payload: { isFavorite },
       });
       bumpCatalogRevision();
+      triggerProductAutoSync();
       return { id, isFavorite };
   }
   try {
@@ -885,6 +900,7 @@ export async function setProductsFavoriteBulk(params: {
         payload: params,
       });
       bumpCatalogRevision();
+      triggerProductAutoSync();
       return {
         updated: Number(res?.updated) || 0,
         isFavorite: params.isFavorite,
@@ -948,6 +964,7 @@ export interface VariantBarcodeStatus {
 export interface ProductBarcodeStatus {
   productId: string;
   productName: string;
+  productNameMr?: string | null;
   hasVariants: boolean;
   uom?: { code: string; name?: string; type?: 'count' | 'weight' | 'volume' | 'length' } | null;
   variants: VariantBarcodeStatus[];
@@ -1029,6 +1046,7 @@ async function buildLocalBarcodeStatus(productId: string): Promise<ProductBarcod
     return {
       productId: product.id,
       productName: product.name,
+      productNameMr: (product as any).name_mr ?? product.nameMr ?? null,
       hasVariants,
       uom: (product as any).uom || null,
       variants: resultVariants,
@@ -1042,7 +1060,10 @@ async function buildLocalBarcodeStatus(productId: string): Promise<ProductBarcod
 export async function generateBarcodes(variantIds: string[]): Promise<GeneratedBarcode[]> {
   if (hasSqliteBridge()) {
     const result = await sqliteGenerateBarcodes(variantIds);
-    if (result.some((row) => row.generated)) bumpCatalogRevision();
+    if (result.some((row) => row.generated)) {
+      bumpCatalogRevision();
+      triggerProductAutoSync();
+    }
     return result;
   }
 
@@ -1145,7 +1166,10 @@ export async function ensureQuantityBarcodes(
 ): Promise<{ variantId: string; quantity: number; barcode: string; generated: boolean }[]> {
   if (hasSqliteBridge()) {
     const result = await sqliteEnsureQuantityBarcodes(items);
-    if (result.some((row) => row.generated)) bumpCatalogRevision();
+    if (result.some((row) => row.generated)) {
+      bumpCatalogRevision();
+      triggerProductAutoSync();
+    }
     return result;
   }
 
@@ -1287,6 +1311,7 @@ export async function createProduct(
     },
   });
   void upsertCachedProduct(product);
+  triggerProductAutoSync();
   return product;
 }
 
@@ -1432,6 +1457,7 @@ export async function updateProduct(
     },
   });
   void upsertCachedProduct(merged);
+  triggerProductAutoSync();
   return merged;
 }
 
@@ -1448,6 +1474,7 @@ export async function deleteProduct(id: string) {
 
   const result = await localDeleteProductAndQueue(id);
   void invalidateCachedProducts();
+  triggerProductAutoSync();
   return result;
 }
 
@@ -1603,6 +1630,7 @@ export async function bulkUpdateVariantPricing(items: PriceBulkItem[]) {
 
   if (isFullyLocalMode()) {
       await publishPricePatches();
+      triggerProductAutoSync();
       return { updated: items.length };
   }
 

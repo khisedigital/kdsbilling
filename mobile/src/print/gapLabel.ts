@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { getDesktopBridge } from '../desktop/bridge';
 import { getLabelPrinterSettings } from '../store/printerStore';
+import { hasDevanagari } from './indicText';
 import {
   isNativeLabelPrinterAvailable,
   printNativeGapLabel,
@@ -88,9 +89,16 @@ async function printDesktopGapLabel(label: GapLabelContent, copies: number): Pro
   const settings = await getLabelPrinterSettings();
   const heightMm = normalizeLabelHeightMm(settings.labelHeightMm);
   const count = Math.max(1, Math.min(999, Math.floor(copies) || 1));
-  const { printBytesViaBluetooth, printBytesViaNetwork, printBytesViaSystem } = await import(
-    './PrintService'
-  );
+  const {
+    prewarmIndicFont,
+    printBytesViaBluetooth,
+    printBytesViaNetwork,
+    printBytesViaSystem,
+  } = await import('./PrintService');
+
+  if (hasDevanagari(`${label.shopName} ${label.productName} ${label.detail} ${label.price} ${label.mrp}`)) {
+    await prewarmIndicFont().catch(() => undefined);
+  }
 
   const targetName =
     settings.type === 'system'

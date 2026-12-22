@@ -62,4 +62,38 @@ describe('product barcode payloads', () => {
     assert.strictEqual(savedBarcodes[1].quantity, 2);
     assert.strictEqual(savedBarcodes[1].is_primary, false);
   });
+
+  it('includes productNameMr in getProductBarcodeStatus when the product has name_mr', async () => {
+    const db = {
+      Product: {
+        findOne: async () => ({
+          id: 'prod-1',
+          name: 'Sugar',
+          name_mr: 'साखर',
+          has_variants: false,
+          uom: { code: 'kg', name: 'Kilogram', type: 'weight' },
+        }),
+      },
+      ProductVariant: {
+        findAll: async () => [{
+          id: 'var-1',
+          sku: 'SUGAR-1',
+          size: null,
+          color: null,
+          mrp: 50,
+          selling_price: 45,
+          cost_price: 38,
+          barcodes: [{ barcode: '2000000000008', quantity: null, is_primary: true }],
+        }],
+      },
+      Barcode: {
+        findAll: async () => [{ barcode: '2000000000008', variant_id: 'var-1' }],
+      },
+      UnitOfMeasure: {},
+    };
+
+    const result = await productService.getProductBarcodeStatus(db, 'prod-1');
+    assert.strictEqual(result.productName, 'Sugar');
+    assert.strictEqual(result.productNameMr, 'साखर');
+  });
 });
